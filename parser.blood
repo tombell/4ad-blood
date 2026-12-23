@@ -1,0 +1,118 @@
+namespace fourad
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn strip_whitespace(notation: str) -> str {
+    let out = ""
+    loop (i: u64 = 0) {
+        if i >= notation.len() { break }
+        let d = std.text.decode_char(notation, i)
+        if !std.text.is_whitespace(d.c) {
+            out.push(notation[i..i + d.len])
+        }
+        continue(i + d.len)
+    }
+    out
+}
+
+priv fn parse_u64_term(slice: str) -> u64 fails { Error } {
+    try {
+        std.num.parse_u64(slice)?
+    } catch {
+        std.Malformed { .. } => fail .InvalidNotation
+        std.Overflow { .. } => fail .Overflow
+    }
+}
+
+priv fn parse_i64_term(slice: str) -> i64 fails { Error } {
+    try {
+        std.num.parse_i64(slice)?
+    } catch {
+        std.Malformed { .. } => fail .InvalidNotation
+        std.Overflow { .. } => fail .Overflow
+    }
+}
+
+/// Parses dice notation such as `"d6"`, `"2d20+2"`, or `"2d6 + 1d8 - d4 + 3"`.
+///
+/// Whitespace is ignored. Terms are optional-sign (`+` or `-`) dice groups (`{count}d{sides}`
+/// with optional `count` defaulting to `1`) or integer modifiers. At least one dice group is
+/// required, and every die must have at least `1` side (and at most `std.i64.MAX` sides).
+pub fn parse(notation: str) -> Expression fails { Error } {
+    let cleaned = strip_whitespace(notation)
+    if cleaned.is_empty() {
+        fail .InvalidNotation
+    }
+
+    let dice: Vec<DiceGroup> = []
+    let modifier: i64 = 0
+    let len = cleaned.len()
+
+    loop (i: u64 = 0) {
+        if i >= len { break }
+
+        let term_start = i
+        let sign: Sign = if cleaned.byte(i) == '-' {
+            i += 1
+            .Negative
+        } else if cleaned.byte(i) == '+' {
+            i += 1
+            .Positive
+        } else {
+            .Positive
+        }
+
+        let digits_start = i
+        while i < len && is_ascii_digit(cleaned.byte(i)) {
+            i += 1
+        }
+        let digits_end = i
+
+        if i < len && cleaned.byte(i) == 'd' {
+            i += 1
+            let sides_start = i
+            while i < len && is_ascii_digit(cleaned.byte(i)) {
+                i += 1
+            }
+            let sides_end = i
+            if sides_start == sides_end {
+                fail .InvalidNotation
+            }
+
+            let count: u64 = if digits_start == digits_end {
+                1
+            } else {
+                parse_u64_term(cleaned[digits_start..digits_end])?
+            }
+            let sides = parse_u64_term(cleaned[sides_start..sides_end])?
+            if sides == 0 {
+                fail .ZeroSides
+            }
+            if sides > std.i64.MAX.to_u64() {
+                fail .Overflow
+            }
+
+            dice.push(DiceGroup { count, sides, sign })
+        } else {
+            if digits_start == digits_end {
+                fail .InvalidNotation
+            }
+            let delta = parse_i64_term(cleaned[term_start..digits_end])?
+            modifier = try {
+                std.i64.checked_add(modifier, delta)?
+            } catch {
+                std.Overflow { .. } => fail .Overflow
+            }
+        }
+
+        continue(i)
+    }
+
+    if dice.is_empty() {
+        fail .InvalidNotation
+    }
+
+    Expression { dice, modifier }
+}

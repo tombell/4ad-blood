@@ -1,0 +1,6 @@
+Package {
+    name: "fourad"
+    version: "0.1.0"
+    toolchain: "0.0.20"
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -1,0 +1,67 @@
+namespace fourad
+
+/// The sign applied to a dice group in a dice expression (`+` or `-`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Sign {
+    Positive
+    Negative
+}
+
+/// Returns `1` for `.Positive` and `-1` for `.Negative`.
+pub fn Sign.as_i64(s: Sign) -> i64 {
+    match s {
+        .Positive => 1
+        .Negative => -1
+    }
+}
+
+/// Applies `s` to a non-negative die value in `1..=i64.MAX`.
+pub fn Sign.apply(s: Sign, value: i64) -> i64 fails { Error } {
+    match s {
+        .Positive => value
+        .Negative => try { std.i64.checked_neg(value)? } catch { std.Overflow { .. } => fail .Overflow }
+    }
+}
+
+/// A single `{count}d{sides}` term with its sign (`+` or `-`).
+@derive(Copy, Eq, Hash, Show)
+pub struct DiceGroup {
+    pub count: u64
+    pub sides: u64
+    pub sign: Sign
+}
+
+/// A parsed dice expression containing one or more dice groups and a combined integer modifier.
+@derive(Eq, Show)
+pub struct Expression {
+    pub dice: Vec<DiceGroup>
+    pub modifier: i64
+}
+
+/// The outcome of rolling a dice expression.
+///
+/// `rolls` records each individual die result (negative for subtracted dice groups),
+/// `modifier` is the combined integer modifier, and `total` is the sum of `rolls` plus `modifier`.
+@derive(Eq, Show)
+pub struct Roll {
+    pub rolls: Vec<i64>
+    pub modifier: i64
+    pub total: i64
+}
+
+/// Errors returned when parsing or rolling a dice expression.
+@derive(Copy, Eq, Hash, Show)
+pub enum Error {
+    InvalidNotation
+    ZeroSides
+    Overflow
+}
+
+/// Returns a short human-readable description of `e`.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .InvalidNotation => "invalid dice notation"
+        .ZeroSides => "dice sides must be at least 1"
+        .Overflow => "dice value overflow"
+    }
+}

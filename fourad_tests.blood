@@ -1,0 +1,752 @@
+namespace fourad
+
+// Deterministic `std.sys.Random` layers for tests.
+
+priv struct SeqState {
+    words: Vec<u64>
+    index: u64
+}
+
+priv fn seq_next_bytes(state: std.sync.Mutex<SeqState>, n: u64) -> Vec<u8> {
+    state.with { mut s =>
+        let out = std.bytes.Bytes.with_capacity(n)
+        while out.len() < n {
+            let word: u64 = if s.words.is_empty() {
+                0
+            } else if s.index < s.words.len() {
+                let w = s.words[s.index]
+                s.index += 1
+                w
+            } else {
+                s.words[s.words.len() - 1]
+            }
+            out.push_u64_be(word)
+        }
+        let all = std.bytes.Bytes.into_vec(move out)
+        if all.len() == n { all } else { all.slice(0, n) }
+    }
+}
+
+priv layer SequenceRandom(state: std.sync.Mutex<SeqState>): std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        seq_next_bytes(state, n)
+    }
+}
+
+priv fn rng_next_bytes(state: std.sync.Mutex<std.rand.Rng>, n: u64) -> Vec<u8> {
+    state.with { mut rng =>
+        let out = std.bytes.Bytes.with_capacity(n)
+        while out.len() < n {
+            out.push_u64_be(rng.next())
+        }
+        let all = std.bytes.Bytes.into_vec(move out)
+        if all.len() == n { all } else { all.slice(0, n) }
+    }
+}
+
+priv layer SeededRandom(state: std.sync.Mutex<std.rand.Rng>): std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        rng_next_bytes(state, n)
+    }
+}
+
+priv fn provide_sequence_roll(notation: str, state: std.sync.Mutex<SeqState>) -> Roll fails { Error, std.os.Errno } {
+    provide { SequenceRandom(state) } {
+        roll(notation)?
+    }
+}
+
+priv fn roll_with_words(notation: str, move words: Vec<u64>) -> Roll fails { Error, std.os.Errno } {
+    let state = std.sync.Mutex.new(SeqState { words: move words, index: 0 })
+    defer { let _ = std.sync.Mutex.into_inner(move state) }
+    provide_sequence_roll(notation, state)?
+}
+
+priv fn provide_seeded_roll(expr: Expression, state: std.sync.Mutex<std.rand.Rng>) -> Roll fails { Error, std.os.Errno } {
+    provide { SeededRandom(state) } {
+        expr.roll()?
+    }
+}
+
+priv fn roll_seeded(expr: Expression, seed: u64) -> Roll fails { Error, std.os.Errno } {
+    let state = std.sync.Mutex.new(std.rand.seeded(seed))
+    defer { let _ = std.sync.Mutex.into_inner(move state) }
+    provide_seeded_roll(expr, state)?
+}
+
+// Encodes an exact die face `1..=sides` as a u64 word accepted on the first try by
+// `std.rand.below(sides)`: since `skip = 2^64 % sides < sides`, `sides + (face - 1) >= skip`
+// and `(sides + (face - 1)) % sides == face - 1`.
+priv fn word_for_face(sides: u64, face: u64) -> u64 {
+    sides + (face - 1)
+}
+
+priv fn expect_parse_error(notation: str, expected: Error) needs { std.test.Asserts } {
+    let got: Option<Error> = try {
+        let _ = parse(notation)?
+        .None
+    } catch {
+        Error.InvalidNotation => .Some(.InvalidNotation)
+        Error.ZeroSides => .Some(.ZeroSides)
+        Error.Overflow => .Some(.Overflow)
+    }
+    assert got == .Some(expected)
+}
+
+priv fn expect_roll_error(notation: str, expected: Error) needs { std.test.Asserts } {
+    provide { std.sys.Random.Fixed } {
+        let got: Option<Error> = try {
+            let _ = roll(notation)?
+            .None
+        } catch {
+            Error.InvalidNotation => .Some(.InvalidNotation)
+            Error.ZeroSides => .Some(.ZeroSides)
+            Error.Overflow => .Some(.Overflow)
+            std.os.Errno { .. } => .None
+        }
+        assert got == .Some(expected)
+    }
+}
+
+// ============================================================================
+// Ported unit tests from tombell/4ad.js (parse)
+// ============================================================================
+
+test "parse: basic die syntax - without sides" {
+    expect_parse_error("6d", .InvalidNotation)
+}
+
+test "parse: basic die syntax - single six sided die" {
+    let expr = parse("d6")?
+    assert expr.dice.len() == 1
+    assert expr.dice[0] == DiceGroup { count: 1, sides: 6, sign: .Positive }
+    assert expr.modifier == 0
+}
+
+test "parse: basic die syntax - single twenty sided die" {
+    let expr = parse("1d20")?
+    assert expr.dice.len() == 1
+    assert expr.dice[0] == DiceGroup { count: 1, sides: 20, sign: .Positive }
+    assert expr.modifier == 0
+}
+
+test "parse: basic die syntax - multiple 12 sided die" {
+    let expr = parse("6d12")?
+    assert expr.dice.len() == 1
+    assert expr.dice[0] == DiceGroup { count: 6, sides: 12, sign: .Positive }
+    assert expr.modifier == 0
+}
+
+test "parse: advanced modifier syntax - invalid modifier sign" {
+    expect_parse_error("d6*6", .InvalidNotation)
+}
+
+test "parse: advanced modifier syntax - positive modifier with no whitespace" {
+    let expr = parse("d6+1")?
+    assert expr.dice.len() == 1
+    assert expr.dice[0] == DiceGroup { count: 1, sides: 6, sign: .Positive }
+    assert expr.modifier == 1
+}
+
+test "parse: advanced modifier syntax - positive modifier with whitespace" {
+    let expr = parse("1d20 + 20")?
+    assert expr.dice.len() == 1
+    assert expr.dice[0] == DiceGroup { count: 1, sides: 20, sign: .Positive }
+    assert expr.modifier == 20
+}
+
+test "parse: advanced modifier syntax - negative modifier with no whitespace" {
+    let expr = parse("d6-1")?
+    assert expr.dice.len() == 1
+    assert expr.dice[0] == DiceGroup { count: 1, sides: 6, sign: .Positive }
+    assert expr.modifier == -1
+}
+
+test "parse: advanced modifier syntax - negative modifier with whitespace" {
+    let expr = parse("1d20 - 20")?
+    assert expr.dice.len() == 1
+    assert expr.dice[0] == DiceGroup { count: 1, sides: 20, sign: .Positive }
+    assert expr.modifier == -20
+}
+
+test "parse: multiple dice groups - mix of positive and negative dice" {
+    let expr = parse("2d6 + 1d8 - d4")?
+    assert expr.dice.len() == 3
+    assert expr.dice[0] == DiceGroup { count: 2, sides: 6, sign: .Positive }
+    assert expr.dice[1] == DiceGroup { count: 1, sides: 8, sign: .Positive }
+    assert expr.dice[2] == DiceGroup { count: 1, sides: 4, sign: .Negative }
+    assert expr.modifier == 0
+}
+
+test "parse: multiple dice groups - numeric modifiers between dice" {
+    let expr = parse("2d6+3-10+1d4")?
+    assert expr.dice.len() == 2
+    assert expr.dice[0] == DiceGroup { count: 2, sides: 6, sign: .Positive }
+    assert expr.dice[1] == DiceGroup { count: 1, sides: 4, sign: .Positive }
+    assert expr.modifier == -7
+}
+
+test "parse: multiple dice groups - leading negative dice" {
+    let expr = parse("-d6+2")?
+    assert expr.dice.len() == 1
+    assert expr.dice[0] == DiceGroup { count: 1, sides: 6, sign: .Negative }
+    assert expr.modifier == 2
+}
+
+test "parse: invalid multi-group syntax - double sign" {
+    expect_parse_error("d6--1", .InvalidNotation)
+}
+
+test "parse: invalid multi-group syntax - missing dice group" {
+    expect_parse_error("+2", .InvalidNotation)
+}
+
+test "parse: invalid multi-group syntax - invalid dice count" {
+    expect_parse_error("ad6", .InvalidNotation)
+}
+
+test "parse: invalid multi-group syntax - invalid modifier value" {
+    expect_parse_error("d6+abc", .InvalidNotation)
+}
+
+test "parse: invalid multi-group syntax - empty notation" {
+    expect_parse_error("", .InvalidNotation)
+}
+
+// ============================================================================
+// Ported unit tests from tombell/4ad.js (roll)
+// ============================================================================
+
+test "roll: basic die syntax - without sides" {
+    expect_roll_error("6d", .InvalidNotation)
+}
+
+test "roll: basic die syntax - single six sided die" {
+    let res = roll_with_words("d6", [word_for_face(6, 2)])?
+    assert res.rolls == [2]
+    assert res.modifier == 0
+    assert res.total == 2
+}
+
+test "roll: basic die syntax - single twenty sided die" {
+    let res = roll_with_words("1d20", [word_for_face(20, 19)])?
+    assert res.rolls == [19]
+    assert res.modifier == 0
+    assert res.total == 19
+}
+
+test "roll: basic die syntax - multiple 12 sided die" {
+    let words: Vec<u64> = [
+        word_for_face(12, 2),
+        word_for_face(12, 4),
+        word_for_face(12, 5),
+        word_for_face(12, 1),
+        word_for_face(12, 11),
+        word_for_face(12, 9),
+    ]
+    let res = roll_with_words("6d12", move words)?
+    assert res.rolls == [2, 4, 5, 1, 11, 9]
+    assert res.modifier == 0
+    assert res.total == 32
+}
+
+test "roll: advanced modifier syntax - invalid cases" {
+    expect_roll_error("d6*6", .InvalidNotation)
+    expect_roll_error("ad6", .InvalidNotation)
+    expect_roll_error("d6+abc", .InvalidNotation)
+    expect_roll_error("", .InvalidNotation)
+}
+
+test "roll: advanced modifier syntax - positive modifier with no whitespace" {
+    let res = roll_with_words("d6+1", [word_for_face(6, 2)])?
+    assert res.rolls == [2]
+    assert res.modifier == 1
+    assert res.total == 3
+}
+
+test "roll: advanced modifier syntax - positive modifier with whitespace" {
+    let res = roll_with_words("1d20 + 20", [word_for_face(20, 20)])?
+    assert res.rolls == [20]
+    assert res.modifier == 20
+    assert res.total == 40
+}
+
+test "roll: advanced modifier syntax - negative modifier with no whitespace" {
+    let res = roll_with_words("1d6-1", [word_for_face(6, 6)])?
+    assert res.rolls == [6]
+    assert res.modifier == -1
+    assert res.total == 5
+}
+
+test "roll: advanced modifier syntax - negative modifier with whitespace" {
+    let res = roll_with_words("1d20 - 1", [word_for_face(20, 20)])?
+    assert res.rolls == [20]
+    assert res.modifier == -1
+    assert res.total == 19
+}
+
+test "roll: multiple dice groups - positive and negative dice with modifier" {
+    let words: Vec<u64> = [
+        word_for_face(6, 1),
+        word_for_face(6, 6),
+        word_for_face(8, 5),
+        word_for_face(4, 4),
+    ]
+    let res = roll_with_words("2d6 + 1d8 - d4 - 1", move words)?
+    assert res.rolls == [1, 6, 5, -4]
+    assert res.modifier == -1
+    assert res.total == 7
+}
+
+test "roll: multiple dice groups - leading negative dice" {
+    let res = roll_with_words("-d4+2", [word_for_face(4, 4)])?
+    assert res.rolls == [-4]
+    assert res.modifier == 2
+    assert res.total == -2
+}
+
+// ============================================================================
+// Additional edge-case and API tests
+// ============================================================================
+
+test "parse: whitespace, leading signs, adjacent groups, and zero count" {
+    expect_parse_error("   \t\n\r  ", .InvalidNotation)
+
+    let expr1 = parse(" \t 2 d 6 \n + 1d8\r\n- d4 + 3 ")?
+    assert expr1 == Expression {
+        dice: [
+            DiceGroup { count: 2, sides: 6, sign: .Positive },
+            DiceGroup { count: 1, sides: 8, sign: .Positive },
+            DiceGroup { count: 1, sides: 4, sign: .Negative },
+        ]
+        modifier: 3
+    }
+
+    let expr2 = parse("+d6")?
+    assert expr2.dice == [DiceGroup { count: 1, sides: 6, sign: .Positive }]
+    assert expr2.modifier == 0
+
+    let expr3 = parse("3 - 10 + 2d4")?
+    assert expr3.dice == [DiceGroup { count: 2, sides: 4, sign: .Positive }]
+    assert expr3.modifier == -7
+
+    let expr4 = parse("d6d4")?
+    assert expr4.dice == [
+        DiceGroup { count: 1, sides: 6, sign: .Positive },
+        DiceGroup { count: 1, sides: 4, sign: .Positive },
+    ]
+
+    let expr5 = parse("0d6 + 5")?
+    assert expr5.dice == [DiceGroup { count: 0, sides: 6, sign: .Positive }]
+    assert expr5.modifier == 5
+}
+
+test "parse: case sensitivity, trailing signs, zero sides, and overflow" {
+    expect_parse_error("2D6", .InvalidNotation)
+    expect_parse_error("d6+", .InvalidNotation)
+    expect_parse_error("d6-", .InvalidNotation)
+    expect_parse_error("d", .InvalidNotation)
+    expect_parse_error("-d", .InvalidNotation)
+    expect_parse_error("+-d6", .InvalidNotation)
+    expect_parse_error("42", .InvalidNotation)
+    expect_parse_error("d0", .ZeroSides)
+    expect_parse_error("2d0", .ZeroSides)
+    expect_parse_error("d9223372036854775808", .Overflow)
+    expect_parse_error("d99999999999999999999", .Overflow)
+    expect_parse_error("d6+9223372036854775807+1", .Overflow)
+
+    let min_mod = parse("d6-9223372036854775808")?
+    assert min_mod.modifier == std.i64.MIN
+}
+
+test "roll: zero count, single-sided die, manual invalid group, and total overflow" {
+    let zero_expr = parse("0d6 + 5")?
+    let zero = roll_seeded(zero_expr, 7)?
+    assert zero.rolls.is_empty()
+    assert zero.modifier == 5
+    assert zero.total == 5
+
+    let d1_expr = parse("3d1 - 2d1 + 4")?
+    let d1 = roll_seeded(d1_expr, 7)?
+    assert d1.rolls == [1, 1, 1, -1, -1]
+    assert d1.modifier == 4
+    assert d1.total == 5
+
+    let bad = Expression {
+        dice: [DiceGroup { count: 1, sides: 0, sign: .Positive }]
+        modifier: 0
+    }
+    let rng = std.rand.seeded(1)
+    let bad_err: Option<Error> = try {
+        let _ = bad.roll_with_rng(mut rng)?
+        .None
+    } catch {
+        Error.InvalidNotation => .Some(.InvalidNotation)
+        Error.ZeroSides => .Some(.ZeroSides)
+        Error.Overflow => .Some(.Overflow)
+    }
+    assert bad_err == .Some(.ZeroSides)
+
+    let max_sides = std.i64.MAX.to_u64()
+    let ov_err: Option<Error> = try {
+        let _ = roll_with_words(
+            "2d9223372036854775807",
+            [word_for_face(max_sides, max_sides), word_for_face(max_sides, 1)],
+        )?
+        .None
+    } catch {
+        Error.InvalidNotation => .Some(.InvalidNotation)
+        Error.ZeroSides => .Some(.ZeroSides)
+        Error.Overflow => .Some(.Overflow)
+        std.os.Errno { .. } => .None
+    }
+    assert ov_err == .Some(.Overflow)
+}
+
+test "roll: std.sys.Random.Fixed, roll_with_rng, Sign.as_i64, and Error.message" {
+    provide { std.sys.Random.Fixed } {
+        let a = roll("2d6+1")?
+        let b = roll("2d6+1")?
+        assert a == b
+        assert a.rolls.len() == 2
+        assert a.total == a.rolls[0] + a.rolls[1] + 1
+    }
+
+    let rng1 = std.rand.seeded(12345)
+    let rng2 = std.rand.seeded(12345)
+    let r1 = roll_with_rng("3d6 + 2d8 - d4 + 3", mut rng1)?
+    let r2 = roll_with_rng("3d6 + 2d8 - d4 + 3", mut rng2)?
+    assert r1 == r2
+    assert r1.rolls.len() == 6
+
+    assert Sign.Positive.as_i64() == 1
+    assert Sign.Negative.as_i64() == -1
+    assert Error.InvalidNotation.message() == "invalid dice notation"
+    assert Error.ZeroSides.message() == "dice sides must be at least 1"
+    assert Error.Overflow.message() == "dice value overflow"
+}
+
+// ============================================================================
+// pkg/verify property tests
+// ============================================================================
+
+priv fn draw_ws(mut t: std.Tape) -> str {
+    let n = t.uint_span(0, 3)
+    let s = ""
+    for _ in 0..n {
+        let pick = t.pick(4)
+        if pick == 0 {
+            s.push(" ")
+        } else if pick == 1 {
+            s.push("\t")
+        } else if pick == 2 {
+            s.push("\n")
+        } else {
+            s.push("\r")
+        }
+    }
+    s
+}
+
+priv fn draw_expression(mut t: std.Tape) -> Expression {
+    let n_groups = t.uint_span(1, 6)
+    let dice: Vec<DiceGroup> = []
+    for _ in 0..n_groups {
+        let count = t.uint_span(0, 10)
+        let sides = t.uint_span(1, 100)
+        let sign: Sign = if t.bool() { .Positive } else { .Negative }
+        dice.push(DiceGroup { count, sides, sign })
+    }
+    let modifier = t.int_span(-500, 500)
+    Expression { dice, modifier }
+}
+
+priv fn format_group(g: DiceGroup, omit_one: bool, force_plus: bool) -> str {
+    let out = ""
+    match g.sign {
+        .Positive => {
+            if force_plus {
+                out.push("+")
+            }
+        }
+        .Negative => out.push("-")
+    }
+    if !(omit_one && g.count == 1) {
+        std.text.push_u64(mut out, g.count)
+    }
+    out.push("d")
+    std.text.push_u64(mut out, g.sides)
+    out
+}
+
+priv fn format_modifier(v: i64, force_plus: bool) -> str {
+    let out = ""
+    if v >= 0 {
+        if force_plus {
+            out.push("+")
+        }
+        std.text.push_i64(mut out, v)
+    } else {
+        std.text.push_i64(mut out, v)
+    }
+    out
+}
+
+priv fn check_roll_invariants(expr: Expression, res: Roll) -> bool {
+    if res.modifier != expr.modifier {
+        return false
+    }
+
+    let expected_len: u64 = 0
+    let min_sum: i64 = 0
+    let max_sum: i64 = 0
+    for g in expr.dice {
+        expected_len += g.count
+        let c = g.count.to_i64()
+        let s = g.sides.to_i64()
+        match g.sign {
+            .Positive => {
+                min_sum += c
+                max_sum += c * s
+            }
+            .Negative => {
+                min_sum -= c * s
+                max_sum -= c
+            }
+        }
+    }
+
+    if res.rolls.len() != expected_len {
+        return false
+    }
+
+    let idx: u64 = 0
+    let sum: i64 = 0
+    for g in expr.dice {
+        let s = g.sides.to_i64()
+        for _ in 0..g.count {
+            let v = res.rolls[idx]
+            idx += 1
+            sum += v
+            match g.sign {
+                .Positive => {
+                    if v < 1 || v > s {
+                        return false
+                    }
+                }
+                .Negative => {
+                    if v > -1 || v < -s {
+                        return false
+                    }
+                }
+            }
+        }
+    }
+
+    if res.total != sum + expr.modifier {
+        return false
+    }
+
+    res.total >= min_sum + expr.modifier && res.total <= max_sum + expr.modifier
+}
+
+test "verify: parse round-trip across interleaved dice, modifiers, and whitespace" {
+    verify.property(verify.TrialOptions { seed: 401, trials: 250, name: "parse_roundtrip" }) { mut t =>
+        let n_groups = t.uint_span(1, 6)
+        let n_mods = t.uint_span(0, 4)
+
+        let expected_dice: Vec<DiceGroup> = []
+        let expected_mod: i64 = 0
+        let notation = draw_ws(mut t)
+
+        let groups_left = n_groups
+        let mods_left = n_mods
+        let first = true
+
+        while groups_left > 0 || mods_left > 0 {
+            let pick_group: bool = if groups_left == 0 {
+                false
+            } else if mods_left == 0 {
+                true
+            } else {
+                t.bool()
+            }
+
+            if pick_group {
+                groups_left -= 1
+                let count = t.uint_span(0, 12)
+                let sides = t.uint_span(1, 100)
+                let sign: Sign = if t.bool() { .Positive } else { .Negative }
+                let g = DiceGroup { count, sides, sign }
+                let omit_one = t.bool()
+                let force_plus = if first { t.bool() } else { true }
+                notation.push(format_group(g, omit_one, force_plus))
+                expected_dice.push(g)
+            } else {
+                mods_left -= 1
+                let v = t.int_span(-200, 200)
+                let force_plus = if first { t.bool() } else { true }
+                notation.push(format_modifier(v, force_plus))
+                expected_mod += v
+            }
+            notation.push(draw_ws(mut t))
+            first = false
+        }
+
+        t.show("notation", notation)
+        let parsed = try {
+            parse(notation)?
+        } catch {
+            Error.InvalidNotation | Error.ZeroSides | Error.Overflow => return false
+        }
+        parsed.dice == expected_dice && parsed.modifier == expected_mod
+    }
+}
+
+test "verify: whitespace invariance" {
+    verify.property(verify.TrialOptions { seed: 402, trials: 200, name: "whitespace_invariance" }) { mut t =>
+        let expr = draw_expression(mut t)
+        let compact = ""
+        let spaced = draw_ws(mut t)
+
+        for i in 0..expr.dice.len() {
+            let g = expr.dice[i]
+            let part = format_group(g, false, i > 0)
+            compact.push(part)
+            spaced.push(part)
+            spaced.push(draw_ws(mut t))
+        }
+
+        let mod_part = format_modifier(expr.modifier, true)
+        compact.push(mod_part)
+        spaced.push(mod_part)
+        spaced.push(draw_ws(mut t))
+
+        let p1 = try {
+            parse(compact)?
+        } catch {
+            Error.InvalidNotation | Error.ZeroSides | Error.Overflow => return false
+        }
+        let p2 = try {
+            parse(spaced)?
+        } catch {
+            Error.InvalidNotation | Error.ZeroSides | Error.Overflow => return false
+        }
+        p1 == p2 && p1 == expr
+    }
+}
+
+test "verify: roller invariants via roll_with_rng and SeededRandom" {
+    verify.property(verify.TrialOptions { seed: 403, trials: 250, name: "roller_invariants" }) { mut t =>
+        let expr = draw_expression(mut t)
+        let rng_seed = t.draw<u64>()
+
+        let rng1 = std.rand.seeded(rng_seed)
+        let rng2 = std.rand.seeded(rng_seed)
+        let r1 = try {
+            expr.roll_with_rng(mut rng1)?
+        } catch {
+            Error.InvalidNotation | Error.ZeroSides | Error.Overflow => return false
+        }
+        let r2 = try {
+            expr.roll_with_rng(mut rng2)?
+        } catch {
+            Error.InvalidNotation | Error.ZeroSides | Error.Overflow => return false
+        }
+        if r1 != r2 {
+            return false
+        }
+        if !check_roll_invariants(expr, r1) {
+            return false
+        }
+
+        let r3 = try {
+            roll_seeded(expr, rng_seed)?
+        } catch {
+            Error.InvalidNotation | Error.ZeroSides | Error.Overflow | std.os.Errno { .. } => return false
+        }
+        check_roll_invariants(expr, r3)
+    }
+}
+
+test "verify: sign negation symmetry" {
+    verify.property(verify.TrialOptions { seed: 404, trials: 200, name: "sign_negation_symmetry" }) { mut t =>
+        let expr = draw_expression(mut t)
+        let rng_seed = t.draw<u64>()
+
+        let negated_dice: Vec<DiceGroup> = []
+        for g in expr.dice {
+            let flipped: Sign = match g.sign {
+                .Positive => .Negative
+                .Negative => .Positive
+            }
+            negated_dice.push(DiceGroup { count: g.count, sides: g.sides, sign: flipped })
+        }
+        let negated = Expression { dice: negated_dice, modifier: -expr.modifier }
+
+        let rng1 = std.rand.seeded(rng_seed)
+        let rng2 = std.rand.seeded(rng_seed)
+        let r1 = try {
+            expr.roll_with_rng(mut rng1)?
+        } catch {
+            Error.InvalidNotation | Error.ZeroSides | Error.Overflow => return false
+        }
+        let r2 = try {
+            negated.roll_with_rng(mut rng2)?
+        } catch {
+            Error.InvalidNotation | Error.ZeroSides | Error.Overflow => return false
+        }
+
+        if r1.rolls.len() != r2.rolls.len() || r1.total != -r2.total || r1.modifier != -r2.modifier {
+            return false
+        }
+        for i in 0..r1.rolls.len() {
+            if r1.rolls[i] != -r2.rolls[i] {
+                return false
+            }
+        }
+        true
+    }
+}
+
+test "verify: parser totality on arbitrary ASCII input" {
+    verify.property(verify.TrialOptions { seed: 405, trials: 300, name: "parser_totality" }) { mut t =>
+        let raw = t.ascii(48)
+        let parsed: Option<Expression> = try {
+            .Some(parse(raw)?)
+        } catch {
+            Error.InvalidNotation | Error.ZeroSides | Error.Overflow => .None
+        }
+
+        match parsed {
+            .None => true
+            .Some(expr) => {
+                if expr.dice.is_empty() {
+                    return false
+                }
+                for g in expr.dice {
+                    if g.sides == 0 || g.sides > std.i64.MAX.to_u64() {
+                        return false
+                    }
+                }
+                for i in 0..raw.len() {
+                    let b = raw.byte(i)
+                    let ok = (b >= '0' && b <= '9')
+                        || b == '+'
+                        || b == '-'
+                        || b == 'd'
+                        || b == ' '
+                        || b == '\t'
+                        || b == '\n'
+                        || b == '\r'
+                        || b == 11
+                        || b == 12
+                    if !ok {
+                        return false
+                    }
+                }
+                true
+            }
+        }
+    }
+}

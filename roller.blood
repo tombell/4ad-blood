@@ -1,0 +1,69 @@
+namespace fourad
+
+priv fn checked_add_i64(a: i64, b: i64) -> i64 fails { Error } {
+    try {
+        std.i64.checked_add(a, b)?
+    } catch {
+        std.Overflow { .. } => fail .Overflow
+    }
+}
+
+priv fn validate_group(group: DiceGroup) -> std.rand.Bound fails { Error } {
+    let .Some(bound) = std.rand.Bound.check(group.sides) else {
+        fail .ZeroSides
+    }
+    if group.sides > std.i64.MAX.to_u64() {
+        fail .Overflow
+    }
+    bound
+}
+
+/// Rolls a parsed dice expression using the ambient `std.sys.Random` service.
+pub fn Expression.roll(expr: Expression) -> Roll needs { std.sys.Random } fails { Error, std.os.Errno } {
+    let rolls: Vec<i64> = []
+    let sum: i64 = 0
+
+    for group in expr.dice {
+        let bound = validate_group(group)?
+        for _ in 0..group.count {
+            let face = (std.rand.below(bound)? + 1).to_i64()
+            let signed = group.sign.apply(face)?
+            sum = checked_add_i64(sum, signed)?
+            rolls.push(signed)
+        }
+    }
+
+    let total = checked_add_i64(sum, expr.modifier)?
+    Roll { rolls, modifier: expr.modifier, total }
+}
+
+/// Parses and rolls dice notation using the ambient `std.sys.Random` service.
+pub fn roll(notation: str) -> Roll needs { std.sys.Random } fails { Error, std.os.Errno } {
+    let expr = parse(notation)?
+    expr.roll()?
+}
+
+/// Rolls a parsed dice expression using an explicit deterministic `std.rand.Rng`.
+pub fn Expression.roll_with_rng(expr: Expression, mut rng: std.rand.Rng) -> Roll fails { Error } {
+    let rolls: Vec<i64> = []
+    let sum: i64 = 0
+
+    for group in expr.dice {
+        let _ = validate_group(group)?
+        for _ in 0..group.count {
+            let face = (rng.below(group.sides) + 1).to_i64()
+            let signed = group.sign.apply(face)?
+            sum = checked_add_i64(sum, signed)?
+            rolls.push(signed)
+        }
+    }
+
+    let total = checked_add_i64(sum, expr.modifier)?
+    Roll { rolls, modifier: expr.modifier, total }
+}
+
+/// Parses and rolls dice notation using an explicit deterministic `std.rand.Rng`.
+pub fn roll_with_rng(notation: str, mut rng: std.rand.Rng) -> Roll fails { Error } {
+    let expr = parse(notation)?
+    expr.roll_with_rng(mut rng)?
+}
