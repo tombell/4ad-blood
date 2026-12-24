@@ -1,3 +1,7 @@
+<p align="center">
+    <img src="docs/4ad-blood.png" alt="4ad-blood" width="600">
+</p>
+
 # 4ad-blood
 
 A Blood (`0.0.20`) port of [tombell/4ad.js](https://github.com/tombell/4ad.js) — a library for parsing and rolling simple dice syntax with basic modifier support.
