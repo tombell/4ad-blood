@@ -20,8 +20,8 @@ priv fn validate_group(group: DiceGroup) -> std.rand.Bound fails { Error } {
 
 /// Rolls a parsed dice expression using the ambient `std.sys.Random` service.
 pub fn Expression.roll(expr: Expression) -> Roll needs { std.sys.Random } fails { Error, std.os.Errno } {
-    let rolls: Vec<i64> = []
-    let sum: i64 = 0
+    let rolls = []
+    let sum = 0
 
     for group in expr.dice {
         let bound = validate_group(group)?
@@ -45,13 +45,13 @@ pub fn roll(notation: str) -> Roll needs { std.sys.Random } fails { Error, std.o
 
 /// Rolls a parsed dice expression using an explicit deterministic `std.rand.Rng`.
 pub fn Expression.roll_with_rng(expr: Expression, mut rng: std.rand.Rng) -> Roll fails { Error } {
-    let rolls: Vec<i64> = []
-    let sum: i64 = 0
+    let rolls = []
+    let sum = 0
 
     for group in expr.dice {
-        let _ = validate_group(group)?
+        let bound = validate_group(group)?
         for _ in 0..group.count {
-            let face = (rng.below(group.sides) + 1).to_i64()
+            let face = (rng.below(bound) + 1).to_i64()
             let signed = group.sign.apply(face)?
             sum = checked_add_i64(sum, signed)?
             rolls.push(signed)

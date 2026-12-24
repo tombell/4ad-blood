@@ -46,22 +46,24 @@ pub fn parse(notation: str) -> Expression fails { Error } {
         fail .InvalidNotation
     }
 
-    let dice: Vec<DiceGroup> = []
-    let modifier: i64 = 0
+    let dice = []
+    let modifier = 0
     let len = cleaned.len()
 
     loop (i: u64 = 0) {
         if i >= len { break }
 
         let term_start = i
-        let sign: Sign = if cleaned.byte(i) == '-' {
-            i += 1
-            .Negative
-        } else if cleaned.byte(i) == '+' {
-            i += 1
-            .Positive
-        } else {
-            .Positive
+        let sign: Sign = match cleaned.byte(i) {
+            '-' => {
+                i += 1
+                .Negative
+            }
+            '+' => {
+                i += 1
+                .Positive
+            }
+            _ => .Positive
         }
 
         let digits_start = i
@@ -81,7 +83,7 @@ pub fn parse(notation: str) -> Expression fails { Error } {
                 fail .InvalidNotation
             }
 
-            let count: u64 = if digits_start == digits_end {
+            let count = if digits_start == digits_end {
                 1
             } else {
                 parse_u64_term(cleaned[digits_start..digits_end])?
@@ -100,11 +102,7 @@ pub fn parse(notation: str) -> Expression fails { Error } {
                 fail .InvalidNotation
             }
             let delta = parse_i64_term(cleaned[term_start..digits_end])?
-            modifier = try {
-                std.i64.checked_add(modifier, delta)?
-            } catch {
-                std.Overflow { .. } => fail .Overflow
-            }
+            modifier = checked_add_i64(modifier, delta)?
         }
 
         continue(i)

@@ -3,15 +3,15 @@ namespace fourad
 // Deterministic `std.sys.Random` layers for tests.
 
 priv struct SeqState {
-    words: Vec<u64>
-    index: u64
+    priv words: Vec<u64>
+    priv index: u64
 }
 
 priv fn seq_next_bytes(state: std.sync.Mutex<SeqState>, n: u64) -> Vec<u8> {
     state.with { mut s =>
         let out = std.bytes.Bytes.with_capacity(n)
         while out.len() < n {
-            let word: u64 = if s.words.is_empty() {
+            let word = if s.words.is_empty() {
                 0
             } else if s.index < s.words.len() {
                 let w = s.words[s.index]
@@ -236,15 +236,14 @@ test "roll: basic die syntax - single twenty sided die" {
 }
 
 test "roll: basic die syntax - multiple 12 sided die" {
-    let words: Vec<u64> = [
+    let res = roll_with_words("6d12", [
         word_for_face(12, 2),
         word_for_face(12, 4),
         word_for_face(12, 5),
         word_for_face(12, 1),
         word_for_face(12, 11),
         word_for_face(12, 9),
-    ]
-    let res = roll_with_words("6d12", move words)?
+    ])?
     assert res.rolls == [2, 4, 5, 1, 11, 9]
     assert res.modifier == 0
     assert res.total == 32
@@ -286,13 +285,12 @@ test "roll: advanced modifier syntax - negative modifier with whitespace" {
 }
 
 test "roll: multiple dice groups - positive and negative dice with modifier" {
-    let words: Vec<u64> = [
+    let res = roll_with_words("2d6 + 1d8 - d4 - 1", [
         word_for_face(6, 1),
         word_for_face(6, 6),
         word_for_face(8, 5),
         word_for_face(4, 4),
-    ]
-    let res = roll_with_words("2d6 + 1d8 - d4 - 1", move words)?
+    ])?
     assert res.rolls == [1, 6, 5, -4]
     assert res.modifier == -1
     assert res.total == 7
@@ -434,29 +432,26 @@ priv fn draw_ws(mut t: std.Tape) -> str {
     let n = t.uint_span(0, 3)
     let s = ""
     for _ in 0..n {
-        let pick = t.pick(4)
-        if pick == 0 {
-            s.push(" ")
-        } else if pick == 1 {
-            s.push("\t")
-        } else if pick == 2 {
-            s.push("\n")
-        } else {
-            s.push("\r")
-        }
+        s.push(match t.pick(4) {
+            0 => " "
+            1 => "\t"
+            2 => "\n"
+            _ => "\r"
+        })
     }
     s
 }
 
 priv fn draw_expression(mut t: std.Tape) -> Expression {
     let n_groups = t.uint_span(1, 6)
-    let dice: Vec<DiceGroup> = []
-    for _ in 0..n_groups {
-        let count = t.uint_span(0, 10)
-        let sides = t.uint_span(1, 100)
-        let sign: Sign = if t.bool() { .Positive } else { .Negative }
-        dice.push(DiceGroup { count, sides, sign })
-    }
+    let dice = [
+        DiceGroup {
+            count: t.uint_span(0, 10)
+            sides: t.uint_span(1, 100)
+            sign: if t.bool() { .Positive } else { .Negative }
+        }
+        for _ in 0..n_groups
+    ]
     let modifier = t.int_span(-500, 500)
     Expression { dice, modifier }
 }
@@ -481,14 +476,10 @@ priv fn format_group(g: DiceGroup, omit_one: bool, force_plus: bool) -> str {
 
 priv fn format_modifier(v: i64, force_plus: bool) -> str {
     let out = ""
-    if v >= 0 {
-        if force_plus {
-            out.push("+")
-        }
-        std.text.push_i64(mut out, v)
-    } else {
-        std.text.push_i64(mut out, v)
+    if v >= 0 && force_plus {
+        out.push("+")
     }
+    std.text.push_i64(mut out, v)
     out
 }
 
@@ -497,9 +488,9 @@ priv fn check_roll_invariants(expr: Expression, res: Roll) -> bool {
         return false
     }
 
-    let expected_len: u64 = 0
-    let min_sum: i64 = 0
-    let max_sum: i64 = 0
+    let expected_len = 0
+    let min_sum = 0
+    let max_sum = 0
     for g in expr.dice {
         expected_len += g.count
         let c = g.count.to_i64()
@@ -520,8 +511,8 @@ priv fn check_roll_invariants(expr: Expression, res: Roll) -> bool {
         return false
     }
 
-    let idx: u64 = 0
-    let sum: i64 = 0
+    let idx = 0
+    let sum = 0
     for g in expr.dice {
         let s = g.sides.to_i64()
         for _ in 0..g.count {
@@ -556,7 +547,7 @@ test "verify: parse round-trip across interleaved dice, modifiers, and whitespac
         let n_mods = t.uint_span(0, 4)
 
         let expected_dice: Vec<DiceGroup> = []
-        let expected_mod: i64 = 0
+        let expected_mod = 0
         let notation = draw_ws(mut t)
 
         let groups_left = n_groups
@@ -564,7 +555,7 @@ test "verify: parse round-trip across interleaved dice, modifiers, and whitespac
         let first = true
 
         while groups_left > 0 || mods_left > 0 {
-            let pick_group: bool = if groups_left == 0 {
+            let pick_group = if groups_left == 0 {
                 false
             } else if mods_left == 0 {
                 true
@@ -674,14 +665,16 @@ test "verify: sign negation symmetry" {
         let expr = draw_expression(mut t)
         let rng_seed = t.draw<u64>()
 
-        let negated_dice: Vec<DiceGroup> = []
-        for g in expr.dice {
-            let flipped: Sign = match g.sign {
-                .Positive => .Negative
-                .Negative => .Positive
+        let negated_dice = [
+            DiceGroup {
+                sign: match g.sign {
+                    .Positive => .Negative
+                    .Negative => .Positive
+                }
+                ..g
             }
-            negated_dice.push(DiceGroup { count: g.count, sides: g.sides, sign: flipped })
-        }
+            for g in expr.dice
+        ]
         let negated = Expression { dice: negated_dice, modifier: -expr.modifier }
 
         let rng1 = std.rand.seeded(rng_seed)
@@ -702,10 +695,11 @@ test "verify: sign negation symmetry" {
         }
         for i in 0..r1.rolls.len() {
             if r1.rolls[i] != -r2.rolls[i] {
-                return false
+                break false
             }
+        } else {
+            true
         }
-        true
     }
 }
 
@@ -718,35 +712,32 @@ test "verify: parser totality on arbitrary ASCII input" {
             Error.InvalidNotation | Error.ZeroSides | Error.Overflow => .None
         }
 
-        match parsed {
-            .None => true
-            .Some(expr) => {
-                if expr.dice.is_empty() {
-                    return false
-                }
-                for g in expr.dice {
-                    if g.sides == 0 || g.sides > std.i64.MAX.to_u64() {
-                        return false
-                    }
-                }
-                for i in 0..raw.len() {
-                    let b = raw.byte(i)
-                    let ok = (b >= '0' && b <= '9')
-                        || b == '+'
-                        || b == '-'
-                        || b == 'd'
-                        || b == ' '
-                        || b == '\t'
-                        || b == '\n'
-                        || b == '\r'
-                        || b == 11
-                        || b == 12
-                    if !ok {
-                        return false
-                    }
-                }
-                true
+        let .Some(expr) = parsed else { return true }
+        if expr.dice.is_empty() {
+            return false
+        }
+        for g in expr.dice {
+            if g.sides == 0 || g.sides > std.i64.MAX.to_u64() {
+                return false
             }
+        }
+        for i in 0..raw.len() {
+            let b = raw.byte(i)
+            let ok = (b >= '0' && b <= '9')
+                || b == '+'
+                || b == '-'
+                || b == 'd'
+                || b == ' '
+                || b == '\t'
+                || b == '\n'
+                || b == '\r'
+                || b == 11
+                || b == 12
+            if !ok {
+                break false
+            }
+        } else {
+            true
         }
     }
 }
